@@ -45,6 +45,20 @@
     (text-copy! t 0 buffer fill k)
     (set! fill (fx+ fill k))))
 
+;; Room is reserved for the rest of a piece after each escape, so a long
+;; string is written in pieces: reserving for the rest of the string would
+;; take time that grows with the square of its length.
+(define piece-size 4096)
+(define (put-json-string! s)
+  (let ([n (string-length s)])
+    (put-char! #\")
+    (let loop ([start 0])
+      (when (fx< start n)
+        (let ([end (fxmin n (fx+ start piece-size))])
+          (put-piece! s start end)
+          (loop end))))
+    (put-char! #\")))
+
 (define (put-digits! end f count)
   (let ([b buffer])
     (let loop ([f f] [k end] [count count])

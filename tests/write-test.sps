@@ -214,4 +214,28 @@
           (list (cons "\"\\\n" "\x0;\x7f;\x2028;"))
           (list (cons "\xFEFF;a" "\xFEFF;b\x80;\x7FF;\x800;\xFFFF;\x10000;\x10FFFF;")))))
 
+(test "a string longer than one piece is written whole, whatever stands where pieces meet"
+  (for-each
+    (lambda (unit)
+      (do ([n 4090 (fx+ n 1)]) ((fx= n 4101))
+        (let ([s (string-append (make-string n #\a) unit (make-string 4096 #\b) unit)])
+          (check-equal? s (string->json (json->string s)))
+          (check-equal? (string->utf8 (json->string s)) (json->bytevector s)))))
+    '("\"" "\n" "\x1;" "é" "\x20AC;" "\x1F600;")))
+
+;; bytes-allocated misses the room a truncated buffer gives back, which the
+;; statistics count.
+(define (bytes-to-write write s)
+  (let ([before (sstats-bytes (statistics))])
+    (write s)
+    (- (sstats-bytes (statistics)) before)))
+
+(test "the work of writing a string grows with its length, escapes and letters of several bytes included"
+  (for-each
+    (lambda (unit)
+      (let ([short (apply string-append (make-list 50000 unit))] [long (apply string-append (make-list 200000 unit))])
+        (check (< (bytes-to-write json->string long) (* 6 (bytes-to-write json->string short))))
+        (check (< (bytes-to-write json->bytevector long) (* 6 (bytes-to-write json->bytevector short))))))
+    '("ab\"" "aé" "\x1F600;")))
+
 (test-exit)

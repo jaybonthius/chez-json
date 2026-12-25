@@ -50,29 +50,25 @@
       [(_ b k c) (string-set! b k c)]))
   (define (put-ascii! s)
     (put-text! s))
-  ;; Room for the whole string and its quotes is reserved once, and again
-  ;; for the rest after each escape, so the runs between need no check.
-  (define (put-json-string! s)
-    (let ([n (string-length s)])
-      (reserve! (fx+ n 2))
-      (string-set! buffer fill #\")
-      (set! fill (fx+ fill 1))
-      (let segment ([run 0])
-        (let scan ([i run])
-          (cond
-            [(fx= i n)
-             (let ([m (fx- n run)] [b buffer] [k fill])
-               (string-copy! s run b k m)
-               (string-set! b (fx+ k m) #\")
-               (set! fill (fx+ k m 1)))]
-            [(escape? (char->integer (string-ref s i)))
-             (let ([m (fx- i run)])
-               (string-copy! s run buffer fill m)
-               (set! fill (fx+ fill m))
-               (put-escape! (char->integer (string-ref s i)))
-               (reserve! (fx- n i))
-               (segment (fx+ i 1)))]
-            [else (scan (fx+ i 1))])))))
+  ;; Room for the whole piece is reserved once, and again for its rest
+  ;; after each escape, so the runs between need no check.
+  (define (put-piece! s start n)
+    (reserve! (fx- n start))
+    (let segment ([run start])
+      (let scan ([i run])
+        (cond
+          [(fx= i n)
+           (let ([m (fx- n run)])
+             (string-copy! s run buffer fill m)
+             (set! fill (fx+ fill m)))]
+          [(escape? (char->integer (string-ref s i)))
+           (let ([m (fx- i run)])
+             (string-copy! s run buffer fill m)
+             (set! fill (fx+ fill m))
+             (put-escape! (char->integer (string-ref s i)))
+             (reserve! (fx- n i))
+             (segment (fx+ i 1)))]
+          [else (scan (fx+ i 1))]))))
   (include "json/emit.ss"))
 
 (define (value->json-bytevector who v html? max-depth)
@@ -89,48 +85,44 @@
       (do ([i 0 (fx+ i 1)]) ((fx= i n))
         (bytevector-u8-set! buffer (fx+ fill i) (char->integer (string-ref s i))))
       (set! fill (fx+ fill n))))
-  ;; Room is reserved for one byte per character and the quotes, and again
+  ;; Room is reserved for one byte per character of the piece, and again
   ;; after each escape and each character that takes more than one byte,
   ;; so ASCII characters need no check.
-  (define (put-json-string! s)
-    (let ([n (string-length s)])
-      (reserve! (fx+ n 2))
-      (bytevector-u8-set! buffer fill 34)
-      (let loop ([i 0] [k (fx+ fill 1)])
-        (if (fx= i n)
-            (begin
-              (bytevector-u8-set! buffer k 34)
-              (set! fill (fx+ k 1)))
-            (let ([u (char->integer (string-ref s i))])
-              (cond
-                [(escape? u)
-                 (set! fill k)
-                 (put-escape! u)
-                 (reserve! (fx- n i))
-                 (loop (fx+ i 1) fill)]
-                [(fx< u #x80)
-                 (bytevector-u8-set! buffer k u)
-                 (loop (fx+ i 1) (fx+ k 1))]
-                [else
-                 (set! fill k)
-                 (reserve! (fx+ (fx- n i) 4))
-                 (let ([b buffer] [k fill])
-                   (cond
-                     [(fx< u #x800)
-                      (bytevector-u8-set! b k (fxior #xC0 (fxsrl u 6)))
-                      (bytevector-u8-set! b (fx+ k 1) (fxior #x80 (fxand u #x3F)))
-                      (loop (fx+ i 1) (fx+ k 2))]
-                     [(fx< u #x10000)
-                      (bytevector-u8-set! b k (fxior #xE0 (fxsrl u 12)))
-                      (bytevector-u8-set! b (fx+ k 1) (fxior #x80 (fxand (fxsrl u 6) #x3F)))
-                      (bytevector-u8-set! b (fx+ k 2) (fxior #x80 (fxand u #x3F)))
-                      (loop (fx+ i 1) (fx+ k 3))]
-                     [else
-                      (bytevector-u8-set! b k (fxior #xF0 (fxsrl u 18)))
-                      (bytevector-u8-set! b (fx+ k 1) (fxior #x80 (fxand (fxsrl u 12) #x3F)))
-                      (bytevector-u8-set! b (fx+ k 2) (fxior #x80 (fxand (fxsrl u 6) #x3F)))
-                      (bytevector-u8-set! b (fx+ k 3) (fxior #x80 (fxand u #x3F)))
-                      (loop (fx+ i 1) (fx+ k 4))]))]))))))
+  (define (put-piece! s start n)
+    (reserve! (fx- n start))
+    (let loop ([i start] [k fill])
+      (if (fx= i n)
+          (set! fill k)
+          (let ([u (char->integer (string-ref s i))])
+            (cond
+              [(escape? u)
+               (set! fill k)
+               (put-escape! u)
+               (reserve! (fx- n i))
+               (loop (fx+ i 1) fill)]
+              [(fx< u #x80)
+               (bytevector-u8-set! buffer k u)
+               (loop (fx+ i 1) (fx+ k 1))]
+              [else
+               (set! fill k)
+               (reserve! (fx+ (fx- n i) 4))
+               (let ([b buffer] [k fill])
+                 (cond
+                   [(fx< u #x800)
+                    (bytevector-u8-set! b k (fxior #xC0 (fxsrl u 6)))
+                    (bytevector-u8-set! b (fx+ k 1) (fxior #x80 (fxand u #x3F)))
+                    (loop (fx+ i 1) (fx+ k 2))]
+                   [(fx< u #x10000)
+                    (bytevector-u8-set! b k (fxior #xE0 (fxsrl u 12)))
+                    (bytevector-u8-set! b (fx+ k 1) (fxior #x80 (fxand (fxsrl u 6) #x3F)))
+                    (bytevector-u8-set! b (fx+ k 2) (fxior #x80 (fxand u #x3F)))
+                    (loop (fx+ i 1) (fx+ k 3))]
+                   [else
+                    (bytevector-u8-set! b k (fxior #xF0 (fxsrl u 18)))
+                    (bytevector-u8-set! b (fx+ k 1) (fxior #x80 (fxand (fxsrl u 12) #x3F)))
+                    (bytevector-u8-set! b (fx+ k 2) (fxior #x80 (fxand (fxsrl u 6) #x3F)))
+                    (bytevector-u8-set! b (fx+ k 3) (fxior #x80 (fxand u #x3F)))
+                    (loop (fx+ i 1) (fx+ k 4))]))])))))
   (include "json/emit.ss"))
 
 (define (json->string v)
